@@ -469,7 +469,7 @@
 </style>
 </head>
 <body>
-<span class="vtag" style="z-index:80">versão 47</span>
+<span class="vtag" style="z-index:80">versão 48</span>
 <noscript><div style="position:fixed;inset:0;background:#fff;z-index:999;padding:40px 24px;font-family:sans-serif;color:#1c2130">
 <h2 style="margin-bottom:10px">O MYBODY não conseguiu iniciar</h2>
 <p style="line-height:1.5;color:#6b7286">Este visualizador não executa aplicativos. Extraia o arquivo do ZIP e abra o <b>index.html</b> no Chrome ou Safari — ou acesse pelo link do app publicado.</p>
@@ -7215,10 +7215,14 @@ window.addEventListener('error',function(e){
         if(o.name==='cabelo'){
           var mc=materialPeca('cabelo');
           try{ if(P.hairColor)mc.color.copy(SC(new THREE.Color(P.hairColor).getHex())); }catch(e){}
-          if(!dressed){           /* na tela dos orgaos o cabelo opaco tapava o cerebro */
-            mc.transparent=true;mc.opacity=0.30;mc.depthWrite=false;
-          }
-          o.material=mc;o.renderOrder=2;o.visible=true;return;
+          /* Na tela dos orgaos o cabelo SAI, como a roupa ja saia.
+             Deixa-lo translucido nao resolvia: a malha e de dois lados e
+             nao escreve profundidade, entao viam-se a frente e o verso
+             empilhados e o conjunto virava um capuz cinza em volta da
+             cabeca — parecia achado clinico onde nao havia nada. Atlas de
+             anatomia nao tem cabelo, e o cranio translucido com o cerebro
+             dentro le melhor do que qualquer versao desbotada dele. */
+          o.material=mc;o.renderOrder=2;o.visible=!!dressed;return;
         }
         if(PECA_ROUPA[o.name]){
           o.material=materialPeca(o.name);o.renderOrder=2;o.visible=!!dressed;return;
@@ -7330,7 +7334,7 @@ window.addEventListener('error',function(e){
     addBody(hbody,P);linearizeMats(hbody);hZoom=9.6*(P.scale||1);
     loadInto(hbody,P,true,function(ok,info){
       var vt=document.querySelector('.vtag');
-      if(ok){clearGroup(hbody);hbody.add(info.root);homeRoot=info.root;hMixer=info.mixer;hZoom=9.6;if(vt)vt.textContent='versão 47 · corpo anatômico ✓';}
+      if(ok){clearGroup(hbody);hbody.add(info.root);homeRoot=info.root;hMixer=info.mixer;hZoom=9.6;if(vt)vt.textContent='versão 48 · corpo anatômico ✓';}
       else if(vt)vt.textContent='versão 41 · avatar reserva (modelo não carregou)';
     });
   }
