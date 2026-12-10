@@ -1,0 +1,67 @@
+MYBODY — licenças
+=================
+
+Este repositório contém duas coisas com situações jurídicas diferentes.
+Misturá-las numa licença só seria errado, então estão separadas.
+
+
+1. OS MODELOS ANATÔMICOS  —  CC BY-SA 4.0
+-----------------------------------------
+
+Arquivo: `anatomia.glb`
+
+Deriva do **Z-Anatomy** (Gauthier Kervyn e Marcin Zielinski,
+https://github.com/Z-Anatomy/models-of-human-anatomy), que por sua vez
+deriva do **BodyParts3D** (Database Center for Life Science, Japão).
+
+Esse arquivo é distribuído sob **Creative Commons Atribuição-CompartilhaIgual
+4.0 Internacional (CC BY-SA 4.0)**:
+
+    https://creativecommons.org/licenses/by-sa/4.0/deed.pt-br
+
+As malhas foram modificadas aqui — reposicionadas, reescaladas e
+simplificadas para caber no avatar. Modificação de obra CC BY-SA continua
+CC BY-SA: por isso `anatomia.glb` **não pode** ser redistribuído sob
+licença mais restritiva, inclusive se o MYBODY um dia virar produto
+fechado ou pago.
+
+O que exatamente foi feito com as malhas, passo a passo, está em
+`CREDITOS-ANATOMIA.md`. A atribuição também aparece dentro do app, no
+aviso de privacidade.
+
+Se o CompartilhaIgual se tornar um impedimento comercial, os caminhos são
+licenciar um atlas anatômico comercial ou encomendar malhas próprias — e
+aí este arquivo sai do repositório.
+
+
+2. O RESTO  —  todos os direitos reservados
+-------------------------------------------
+
+Todo o restante (o código do app em `index.html`, os corpos em `corpos/`,
+`corpo.glb`, `rosto.jpg`, o esquema do banco, os textos e a documentação)
+é de **Glauber Carvalho Bueno Júnior**, © 2026. Todos os direitos
+reservados.
+
+O repositório ser público não dá a ninguém o direito de copiar, modificar
+ou redistribuir esse material. Permissão pública exige uma licença
+explícita, e não há nenhuma aqui — este arquivo apenas escreve o que a lei
+já diz por omissão, para que não reste dúvida.
+
+Isto não é uma escolha definitiva: é o estado atual. Se um dia o autor
+quiser abrir o código (MIT, Apache-2.0, AGPL, o que for), basta trocar
+esta seção. O caminho inverso é que não existe — uma vez publicado sob
+licença aberta, aquela versão fica aberta para sempre. Por isso o padrão
+aqui é o fechado.
+
+
+3. O QUE ESTE REPOSITÓRIO NÃO LICENCIA
+--------------------------------------
+
+Os critérios clínicos usados pelo app — KDIGO, CKD-EPI 2021, classificação
+de pressão arterial, graduação GOLD, PUSH, NRS — são de suas respectivas
+entidades e estão citados dentro do app, ficha por ficha. Eles não são
+propriedade deste projeto, e o app os cita como referência.
+
+Nada neste repositório é dispositivo médico certificado nem prontuário
+eletrônico certificado (SBIS/CFM). O MYBODY é ferramenta de
+acompanhamento e não substitui o registro oficial exigido por lei.

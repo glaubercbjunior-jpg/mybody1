@@ -5,13 +5,19 @@
 # na frente do paciente nao serve. Esta tarefa bate no banco uma vez por
 # dia e o projeto nunca chega a pausar.
 #
-# ANTES DE FUNCIONAR, cadastre os dois segredos no GitHub:
+# NAO PRECISA CONFIGURAR NADA. Os valores padrao abaixo sao o endereco do
+# projeto e a chave publishable, que ja viajam dentro do index.html servido
+# a qualquer visitante — repeti-los aqui nao expoe nada que ja nao esteja
+# exposto. Tentei cadastra-los como segredos do repositorio e o acesso da
+# minha sessao ao GitHub nao permite essa rota, entao deixei funcionando
+# sozinho em vez de deixar pendurado num passo manual que pode nunca
+# acontecer; projeto pausado e prontuario que nao abre na consulta.
+#
+# Se preferir tirar os valores daqui, cadastre os segredos
 #   Settings -> Secrets and variables -> Actions -> New repository secret
 #     SUPABASE_URL   = https://xxxxxxxx.supabase.co
-#     SUPABASE_ANON  = a chave anon public
-#
-# Segredo, e nao arquivo, por higiene: a chave anon ja e publica dentro do
-# app, mas nao ha razao para repeti-la aqui.
+#     SUPABASE_ANON  = a chave publishable (ou a anon antiga)
+# e eles passam a ter precedencia automaticamente.
 #
 # Aviso do proprio GitHub: tarefa agendada e DESLIGADA automaticamente
 # depois de 60 dias sem nenhuma atividade no repositorio. Se voce passar
@@ -31,14 +37,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: bater no banco
+        env:
+          URL:  ${{ secrets.SUPABASE_URL  || 'https://shzpmrqtunpakshmarso.supabase.co' }}
+          ANON: ${{ secrets.SUPABASE_ANON || 'sb_publishable_X86wKm23lFnWT0jHSsiTNA_-oyT1QSM' }}
         run: |
-          if [ -z "${{ secrets.SUPABASE_URL }}" ]; then
-            echo "Falta cadastrar SUPABASE_URL e SUPABASE_ANON nos segredos."
-            exit 1
-          fi
           code=$(curl -s -o /dev/null -w '%{http_code}' \
-            -H "apikey: ${{ secrets.SUPABASE_ANON }}" \
-            "${{ secrets.SUPABASE_URL }}/rest/v1/")
+            -H "apikey: $ANON" "$URL/rest/v1/")
           echo "resposta HTTP $code"
           # 200 responde; 401 tambem prova que o servidor esta de pe, e e o
           # que vem quando a chave nao da acesso a nada — o que, com RLS,
