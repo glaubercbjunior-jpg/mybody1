@@ -469,7 +469,7 @@
 </style>
 </head>
 <body>
-<span class="vtag" style="z-index:80">versão 43</span>
+<span class="vtag" style="z-index:80">versão 44</span>
 <noscript><div style="position:fixed;inset:0;background:#fff;z-index:999;padding:40px 24px;font-family:sans-serif;color:#1c2130">
 <h2 style="margin-bottom:10px">O MYBODY não conseguiu iniciar</h2>
 <p style="line-height:1.5;color:#6b7286">Este visualizador não executa aplicativos. Extraia o arquivo do ZIP e abra o <b>index.html</b> no Chrome ou Safari — ou acesse pelo link do app publicado.</p>
@@ -4700,7 +4700,10 @@ window.addEventListener('error',function(e){
      qualquer um que abrir o site consegue le-la. Quem protege o prontuario
      e a Row Level Security do arquivo supabase-esquema.sql, nao o sigilo
      da chave. A chave 'service_role' NUNCA entra aqui: ela ignora a RLS. */
-  var SUPABASE={ url:'', anon:'' };
+  var SUPABASE={
+    url : 'https://shzpmrqtunpakshmarso.supabase.co',
+    anon: 'sb_publishable_X86wKm23lFnWT0jHSsiTNA_-oyT1QSM'
+  };
   function sbLigado(){
     return !!(SUPABASE.url && SUPABASE.anon && !/COLE|SEU_|xxxx/i.test(SUPABASE.url));
   }
@@ -5130,8 +5133,118 @@ window.addEventListener('error',function(e){
      Quando o login falha, em vez de um "erro do servidor" generico, o app
      aponta exatamente qual passo do guia esta faltando. */
   var ULT_ERRO=null;
+  /* ---- diagnostico do Supabase ---------------------------------------
+     Escrito porque eu NAO alcanco o projeto dele daqui: a rede desta
+     sessao so fala com uma lista de sites, e supabase.co nao esta nela.
+     Entao quem testa e o proprio app, no aparelho dele, e diz qual passo
+     falhou em vez de "nao consegui entrar".
+
+     A terceira prova e a que mais importa e a que eu nao tenho como
+     fazer: ler a tabela de pacientes SEM estar logado. Se vier vazio, a
+     RLS esta filtrando. Se vier linha, o prontuario esta aberto para
+     qualquer um com a chave — que e publica. */
+  var SBDIAG=[];
+  function sbDiag(cb){
+    SBDIAG=[];
+    var base=SUPABASE.url.replace(/\/+$/,'');
+    var h={'apikey':SUPABASE.anon};
+    var fim=function(){cb&&cb();};
+
+    fetch(base+'/rest/v1/',{headers:h}).then(function(r){
+      if(r.status===401||r.status===403){
+        SBDIAG.push({ok:false,t:'Chave anon',
+          d:'o servidor respondeu, mas recusou a chave (HTTP '+r.status+').',
+          fix:'Settings → API: copie de novo a chave marcada anon / public. Não é a service_role nem a senha do banco.'});
+        return null;
+      }
+      SBDIAG.push({ok:true,t:'Servidor e chave',d:'o projeto respondeu e aceitou a chave anon'});
+      return fetch(base+'/rest/v1/pacientes?select=id&limit=1',{headers:h});
+    }).then(function(r){
+      if(!r)return null;
+      return r.text().then(function(t){
+        var j=null;try{j=JSON.parse(t);}catch(e){}
+        if(r.status===404||(j&&/PGRST205|does not exist|not find the table/i.test(JSON.stringify(j)))){
+          SBDIAG.push({ok:false,t:'Tabelas',
+            d:'a tabela "pacientes" não existe neste projeto.',
+            fix:'Passo 2 do guia: cole o supabase-esquema.sql inteiro no SQL Editor e rode.'});
+          return null;
+        }
+        if(r.status===200&&Array.isArray(j)&&j.length===0){
+          SBDIAG.push({ok:true,t:'Tabelas e RLS',
+            d:'as tabelas existem e, sem conta, a leitura volta vazia — é a RLS fazendo o trabalho dela'});
+          return null;
+        }
+        if(r.status===200&&Array.isArray(j)&&j.length>0){
+          SBDIAG.push({ok:false,t:'ATENÇÃO — prontuário aberto',
+            d:'sem estar logado eu consegui ler '+j.length+' registro(s) da tabela pacientes. A chave anon é pública: isso significa que qualquer pessoa que abrir o site lê os seus pacientes.',
+            fix:'Pare de usar este projeto até corrigir. Rode o supabase-esquema.sql de novo e confirme que as 5 linhas dizem rls_ativa = true.'});
+          return null;
+        }
+        SBDIAG.push({ok:true,t:'Tabelas e RLS',
+          d:'sem conta o servidor recusou a leitura (HTTP '+r.status+') — é o esperado'});
+        return null;
+      });
+    }).then(function(){
+      return fetch(base+'/auth/v1/settings',{headers:h});
+    }).then(function(r){
+      if(!r)return fim();
+      return r.json().then(function(j){
+        var email=!!(j&&j.external&&j.external.email);
+        if(email)SBDIAG.push({ok:true,t:'Entrada por e-mail',d:'ligada neste projeto'+((j&&j.disable_signup)?' (criação de contas desligada)':'')});
+        else SBDIAG.push({ok:false,t:'Entrada por e-mail',
+          d:'o provedor Email está desligado no projeto.',
+          fix:'Authentication → Sign In / Providers → ligue Email.'});
+        fim();
+      })['catch'](fim);
+    })['catch'](function(e){
+      SBDIAG.push({ok:false,t:'Servidor',
+        d:'não consegui falar com '+base+' — '+((e&&e.message)||'sem resposta')+'.',
+        fix:'Confira o endereço em Settings → API, e se o projeto não está pausado no painel do Supabase.'});
+      fim();
+    });
+  }
+
   function diagChecks(){
     var r=[];
+
+    /* ---- caminho Supabase: perguntas diferentes do Firebase ---- */
+    if(sbLigado()){
+      var prot0='';try{prot0=location.protocol;}catch(e){}
+      if(prot0==='file:'){
+        r.push({ok:false,t:'Endereço da página',
+          d:'Você abriu o arquivo direto do aparelho.',
+          fix:'Abra pelo endereço do GitHub Pages (https://…github.io/mybody1/).'});
+      }else{
+        r.push({ok:true,t:'Endereço da página',d:'aberta por '+prot0+'//'+(location.host||'')});
+      }
+      var u=SUPABASE.url||'';
+      if(!/^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/i.test(u.replace(/\/rest\/v1\/?$/,''))){
+        r.push({ok:false,t:'Endereço do projeto',
+          d:'"'+u+'" não parece o Project URL.',
+          fix:'Settings → API → Project URL. Deve ser https://algumacoisa.supabase.co, sem caminho no fim.'});
+      }else{
+        r.push({ok:true,t:'Endereço do projeto',d:u});
+      }
+      if(/^eyJ/.test(SUPABASE.anon)||/^sb_publishable_/.test(SUPABASE.anon)){
+        r.push({ok:true,t:'Formato da chave',d:'tem cara de chave anon'});
+      }else{
+        r.push({ok:false,t:'Formato da chave',
+          d:'a chave não tem o formato esperado.',
+          fix:'Settings → API → copie a chave marcada anon / public, inteira.'});
+      }
+      /* a chave secreta nova comeca com sb_secret_; a antiga era um JWT
+         com 'service_role' dentro. As duas sao igualmente fatais aqui. */
+      if(/service_role|^sb_secret_/.test(SUPABASE.anon)){
+        r.push({ok:false,t:'PERIGO — chave errada',
+          d:'isto parece a service_role. Ela ignora toda a RLS: dentro de uma página pública, é o prontuário inteiro exposto.',
+          fix:'Troque agora pela anon public e gere novas chaves no painel (Settings → API → Reset).'});
+      }
+      if(ULT_ERRO){
+        var m0=diagErro(ULT_ERRO);
+        r.push({ok:false,t:'Resposta do servidor',d:String(ULT_ERRO)+(m0.d?' — '+m0.d:''),fix:m0.fix});
+      }
+      return r.concat(SBDIAG.length?SBDIAG:[{ok:true,t:'Testes no servidor',d:'testando…'}]);
+    }
 
     /* 1. como a pagina foi aberta */
     var prot='';try{prot=location.protocol;}catch(e){}
@@ -5176,6 +5289,33 @@ window.addEventListener('error',function(e){
   }
   function diagErro(c){
     c=String(c||'');
+    if(sbLigado()){
+      if(/Invalid login credentials|invalid_grant/i.test(c))return {
+        d:'e-mail ou senha não conferem',
+        fix:'Se a conta ainda não existe, use "Criar conta". Se existe, confira a senha.'};
+      if(/user_already_exists|already registered/i.test(c))return {
+        d:'já existe conta com este e-mail',
+        fix:'Use "Entrar" em vez de "Criar conta".'};
+      if(/email_not_confirmed|not confirmed/i.test(c))return {
+        d:'a conta existe mas o e-mail não foi confirmado',
+        fix:'Confirme pelo link que o Supabase enviou, ou desligue a exigência em Authentication → Settings.'};
+      if(/signup_disabled|Signups not allowed/i.test(c))return {
+        d:'a criação de contas está desligada no projeto',
+        fix:'Authentication → Settings → ligue temporariamente, crie a sua conta, e desligue de novo.'};
+      if(/Invalid API key|No API key/i.test(c))return {
+        d:'o projeto recusou a chave',
+        fix:'Settings → API → copie de novo a chave anon public, inteira.'};
+      if(/Failed to fetch|NetworkError|load failed/i.test(c))return {
+        d:'não houve resposta do servidor',
+        fix:'Veja a internet, e se o projeto não está pausado no painel do Supabase.'};
+      if(/PGRST205|does not exist/i.test(c))return {
+        d:'falta tabela no banco',
+        fix:'Rode o supabase-esquema.sql inteiro no SQL Editor.'};
+      if(/row-level security|42501/i.test(c))return {
+        d:'a RLS recusou a gravação',
+        fix:'Normalmente é a sessão vencida: saia e entre de novo.'};
+      return {d:'',fix:''};
+    }
     if(/configuration-not-found/.test(c))return {
       d:'o Firebase diz que a autenticação não existe neste projeto',
       fix:'Passo 1 do guia: Authentication → Get started → aba Sign-in method → ative Email/Password.'};
@@ -5232,10 +5372,23 @@ window.addEventListener('error',function(e){
     var d=el('lgDiag');
     d.innerHTML=diagHtml();
     d.classList.remove('hidden');
+    /* os testes de servidor sao assincronos: desenha o que ja se sabe e
+       redesenha quando as respostas chegam */
+    if(sbLigado()&&!SBDIAG.length){
+      sbDiag(function(){
+        if(d.classList.contains('hidden'))return;
+        d.innerHTML=diagHtml();
+        el('dgBack').onclick=function(){
+          d.classList.add('hidden');
+          el('lgHead').classList.remove('hidden');
+          el('lgForm').classList.remove('hidden');
+        };
+      });
+    }
     el('dgBack').onclick=function(){
       d.classList.add('hidden');
       el('lgHead').classList.remove('hidden');
-      if(fbUp())el('lgForm').classList.remove('hidden');else el('lgOff').classList.remove('hidden');
+      if(sbLigado()||fbUp())el('lgForm').classList.remove('hidden');else el('lgOff').classList.remove('hidden');
     };
     if(!junto){try{window.scrollTo(0,0);}catch(e){}}
   }
@@ -7198,7 +7351,7 @@ window.addEventListener('error',function(e){
     addBody(hbody,P);linearizeMats(hbody);hZoom=9.6*(P.scale||1);
     loadInto(hbody,P,true,function(ok,info){
       var vt=document.querySelector('.vtag');
-      if(ok){clearGroup(hbody);hbody.add(info.root);homeRoot=info.root;hMixer=info.mixer;hZoom=9.6;if(vt)vt.textContent='versão 43 · corpo anatômico ✓';}
+      if(ok){clearGroup(hbody);hbody.add(info.root);homeRoot=info.root;hMixer=info.mixer;hZoom=9.6;if(vt)vt.textContent='versão 44 · corpo anatômico ✓';}
       else if(vt)vt.textContent='versão 41 · avatar reserva (modelo não carregou)';
     });
   }
