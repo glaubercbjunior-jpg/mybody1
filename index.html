@@ -469,7 +469,7 @@
 </style>
 </head>
 <body>
-<span class="vtag" style="z-index:80">versão 46</span>
+<span class="vtag" style="z-index:80">versão 47</span>
 <noscript><div style="position:fixed;inset:0;background:#fff;z-index:999;padding:40px 24px;font-family:sans-serif;color:#1c2130">
 <h2 style="margin-bottom:10px">O MYBODY não conseguiu iniciar</h2>
 <p style="line-height:1.5;color:#6b7286">Este visualizador não executa aplicativos. Extraia o arquivo do ZIP e abra o <b>index.html</b> no Chrome ou Safari — ou acesse pelo link do app publicado.</p>
@@ -4861,6 +4861,7 @@ window.addEventListener('error',function(e){
       lgSay('');
       if(!ok)syncBadge('off');
       enterApp();
+      try{setTimeout(function(){fotoSobePendentes();},2500);}catch(e){}
     });
   }
   function sbEntrar(mail,pass){
@@ -7329,7 +7330,7 @@ window.addEventListener('error',function(e){
     addBody(hbody,P);linearizeMats(hbody);hZoom=9.6*(P.scale||1);
     loadInto(hbody,P,true,function(ok,info){
       var vt=document.querySelector('.vtag');
-      if(ok){clearGroup(hbody);hbody.add(info.root);homeRoot=info.root;hMixer=info.mixer;hZoom=9.6;if(vt)vt.textContent='versão 46 · corpo anatômico ✓';}
+      if(ok){clearGroup(hbody);hbody.add(info.root);homeRoot=info.root;hMixer=info.mixer;hZoom=9.6;if(vt)vt.textContent='versão 47 · corpo anatômico ✓';}
       else if(vt)vt.textContent='versão 41 · avatar reserva (modelo não carregou)';
     });
   }
@@ -7528,6 +7529,109 @@ window.addEventListener('error',function(e){
     catch(e){return {};}
   }
   function saveFotos(){try{localStorage.setItem(FKEY,JSON.stringify(fotos));}catch(e){}}
+  /* ---- STORAGE: a foto sai do banco ---------------------------------
+     fotos[chave] guarda uma de duas coisas:
+       'data:image/...'  — ainda so neste aparelho
+       'sb:<caminho>'    — ja esta no bucket, e o banco guarda so o caminho
+     O caminho e <uid>/<paciente>/<arquivo>, e as politicas do esquema
+     conferem a PRIMEIRA PASTA contra o uid de quem pede. Sem isso o
+     bucket ficaria aberto entre contas.
+
+     A foto fica em 'data:' ate o envio dar certo. Assim, foto tirada sem
+     rede nao se perde: fica no aparelho e sobe na proxima vez. */
+  var FOTO_BUCKET='clinico';
+  var fotoUrlCache={};
+  function fotoEhPath(v){return typeof v==='string'&&v.indexOf('sb:')===0;}
+  function fotoPath(v){return fotoEhPath(v)?v.slice(3):null;}
+
+  function fotoBlobDe(durl){
+    var i=durl.indexOf(','), meta=durl.slice(0,i), b64=durl.slice(i+1);
+    var tipo=(meta.match(/data:([^;]+)/)||[])[1]||'image/jpeg';
+    var bin=atob(b64), u8=new Uint8Array(bin.length);
+    for(var j=0;j<bin.length;j++)u8[j]=bin.charCodeAt(j);
+    return new Blob([u8],{type:tipo});
+  }
+  function fotoEnvia(chave,durl){
+    if(!SB.uid||!curPt)return Promise.reject(new Error('sem conta'));
+    var caminho=SB.uid+'/'+curPt+'/'+chave+'.jpg';
+    var corpo=fotoBlobDe(durl);
+    return sbTokenValido().then(function(){
+      return fetch(sbUrl('/storage/v1/object/'+FOTO_BUCKET+'/'+caminho),{
+        method:'POST',
+        headers:{'apikey':SUPABASE.anon,'Authorization':'Bearer '+SB.tok,
+                 'Content-Type':corpo.type||'image/jpeg','x-upsert':'true'},
+        body:corpo
+      });
+    }).then(function(r){
+      if(!r.ok)return r.text().then(function(t){throw new Error('storage '+r.status+' '+t.slice(0,120));});
+      return caminho;
+    });
+  }
+  /* o bucket e privado: a imagem so abre por URL assinada, que vence */
+  function fotoUrlAssinada(caminho){
+    var c=fotoUrlCache[caminho];
+    if(c&&c.ate>Date.now()+30000)return Promise.resolve(c.url);
+    return sbTokenValido().then(function(){
+      return fetch(sbUrl('/storage/v1/object/sign/'+FOTO_BUCKET+'/'+caminho),{
+        method:'POST',
+        headers:{'apikey':SUPABASE.anon,'Authorization':'Bearer '+SB.tok,'Content-Type':'application/json'},
+        body:JSON.stringify({expiresIn:3600})
+      });
+    }).then(function(r){
+      if(!r.ok)throw new Error('assinatura '+r.status);
+      return r.json();
+    }).then(function(j){
+      var u=sbUrl('/storage/v1'+(j.signedURL||j.signedUrl||''));
+      fotoUrlCache[caminho]={url:u,ate:Date.now()+3500*1000};
+      return u;
+    });
+  }
+  function fotoApaga(v){
+    var cam=fotoPath(v); if(!cam||!SB.uid)return;
+    sbTokenValido().then(function(){
+      return fetch(sbUrl('/storage/v1/object/'+FOTO_BUCKET+'/'+cam),{
+        method:'DELETE',headers:{'apikey':SUPABASE.anon,'Authorization':'Bearer '+SB.tok}});
+    })['catch'](function(){});
+    delete fotoUrlCache[cam];
+  }
+  /* sobe o que ficou para tras. Chamado depois de entrar e depois de cada
+     avaliacao salva — e o que faz a foto tirada sem rede chegar la. */
+  var fotoSubindo=false;
+  function fotoSobePendentes(cb){
+    if(fotoSubindo||!SB.uid||!curPt){cb&&cb(0);return;}
+    var chaves=[];
+    for(var k in fotos){var v=fotos[k];
+      if(fotos.hasOwnProperty(k)&&typeof v==='string'&&v.indexOf('data:')===0)chaves.push(k);}
+    if(!chaves.length){cb&&cb(0);return;}
+    fotoSubindo=true;
+    var i=0,ok=0;
+    var proxima=function(){
+      if(i>=chaves.length){
+        fotoSubindo=false;
+        if(ok){saveFotos();try{ptPersist();}catch(e){}}
+        cb&&cb(ok);return;
+      }
+      var ch=chaves[i++];
+      fotoEnvia(ch,fotos[ch]).then(function(caminho){
+        fotos[ch]='sb:'+caminho; ok++; proxima();
+      })['catch'](function(){ fotoSubindo=false; if(ok){saveFotos();try{ptPersist();}catch(e){}} cb&&cb(ok); });
+    };
+    proxima();
+  }
+  /* troca os <img data-foto> pelo endereco certo, seja local ou assinado */
+  function fotoPinta(raiz){
+    var alvos=(raiz||document).querySelectorAll('img[data-foto]');
+    [].forEach.call(alvos,function(img){
+      var v=fotos[img.getAttribute('data-foto')];
+      if(!v){img.removeAttribute('data-foto');return;}
+      img.removeAttribute('data-foto');
+      if(v.indexOf('data:')===0){img.src=v;return;}
+      var cam=fotoPath(v); if(!cam)return;
+      fotoUrlAssinada(cam).then(function(u){img.src=u;})
+        ['catch'](function(){img.alt='foto no servidor — sem conexão';});
+    });
+  }
+
   function achadoNovoId(){return 'a'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);}
   function achadosDe(tipo){
     return achados.itens.filter(function(a){return !tipo||a.tipo===tipo;});
@@ -7543,10 +7647,39 @@ window.addEventListener('error',function(e){
      o resto da ficha, entao ela e reduzida no aparelho antes de subir e
      o total tem teto. Nao e capricho: passar de 1 MiB faz a gravacao
      falhar inteira, e perder-se-ia a consulta, nao so a foto.         */
-  var FOTO_LADO=640, FOTO_Q=0.62, FOTO_TETO=700*1024;
+  /* 640 px e 700 KB eram limite do Firestore, nao da clinica: a foto da
+     ferida ia espremida dentro do documento porque o Cloud Storage virou
+     pago. Com o Storage do Supabase a foto vai inteira, e o banco guarda
+     so o caminho. O limite pequeno fica valendo apenas para quem usa sem
+     conta, onde a foto mora no localStorage do aparelho e enche rapido. */
+  var FOTO_TETO=700*1024;
+  function fotoLado(){ return SB.uid?1600:640; }
+  function fotoQ(){ return SB.uid?0.85:0.62; }
+  /* so conta o que ainda esta guardado aqui; o que ja subiu nao pesa */
   function fotosBytes(){
-    var t=0;for(var k in fotos){if(fotos.hasOwnProperty(k)&&fotos[k])t+=fotos[k].length;}
+    var t=0;
+    for(var k in fotos){
+      if(!fotos.hasOwnProperty(k))continue;
+      var v=fotos[k];
+      if(typeof v==='string'&&v.indexOf('data:')===0)t+=v.length;
+    }
     return Math.round(t*0.75);        /* base64 -> bytes */
+  }
+  /* o aviso muda com a situacao: com conta a foto vai para o servidor e
+     nao ha teto apertado; sem conta ela mora no aparelho e o teto vale. */
+  function fotoAviso(){
+    if(SB.uid){
+      var p=fotoPendentes();
+      return p?(p+' foto'+(p>1?'s':'')+' esperando conexão para subir'):'as fotos vão para a sua conta, em tamanho cheio';
+    }
+    return fotosBytes()
+      ? ('guardadas neste aparelho: '+fotoKb(fotosBytes())+' de '+fotoKb(FOTO_TETO))
+      : 'sem conta, a foto fica só neste aparelho';
+  }
+  function fotoPendentes(){
+    var n=0;for(var k in fotos){var v=fotos[k];
+      if(fotos.hasOwnProperty(k)&&typeof v==='string'&&v.indexOf('data:')===0)n++;}
+    return n;
   }
   function fotoKb(n){return (n/1024)<1024?(Math.round(n/1024)+' KB'):((n/1048576).toFixed(1).replace('.',',')+' MB');}
   function reduzirFoto(file,cb){
@@ -7556,11 +7689,11 @@ window.addEventListener('error',function(e){
         var im=new Image();
         im.onload=function(){
           try{
-            var k=Math.min(1,FOTO_LADO/Math.max(im.width,im.height));
+            var k=Math.min(1,fotoLado()/Math.max(im.width,im.height));
             var w=Math.max(1,Math.round(im.width*k)), h=Math.max(1,Math.round(im.height*k));
             var cv=document.createElement('canvas');cv.width=w;cv.height=h;
             cv.getContext('2d').drawImage(im,0,0,w,h);
-            cb(cv.toDataURL('image/jpeg',FOTO_Q));
+            cb(cv.toDataURL('image/jpeg',fotoQ()));
           }catch(e){cb(null);}
         };
         im.onerror=function(){cb(null);};
@@ -8026,7 +8159,7 @@ window.addEventListener('error',function(e){
       if(r.exsudato!=null)det.push('exsudato '+(FER_EXSUD[r.exsudato]||'').toLowerCase());
       if(r.dor!=null)det.push('dor '+numBR(r.dor,0)+'/10');
       if(r.infec)det.push('sinais de infecção');
-      var ft=(r.foto&&fotos[r.foto])?('<img src="'+fotos[r.foto]+'" alt="">'):'';
+      var ft=(r.foto&&fotos[r.foto])?('<img data-foto="'+esc(r.foto)+'" alt="">'):'';
       return '<div class="fmed"><div class="fd">'+dataCurta(r.ts)+'</div>'+
         '<div class="fi">'+esc(det.join(' · '))+(r.nota?('<br>'+esc(r.nota)):'')+'</div>'+
         ft+'<button class="del" data-r="'+(r.ts||0)+'" aria-label="Apagar">&times;</button></div>';
@@ -8053,7 +8186,7 @@ window.addEventListener('error',function(e){
       '<div class="fisop" style="margin-top:8px"><label>Observação</label>'+
         '<input id="fe_nota" placeholder="opcional"></div>'+
       '<div class="ffotob"><label>Foto<input type="file" accept="image/*" id="fe_foto"></label>'+
-        '<span id="fe_fotoinfo">'+(fotosBytes()?('fotos guardadas: '+fotoKb(fotosBytes())+' de '+fotoKb(FOTO_TETO)):'nenhuma foto guardada')+'</span></div>'+
+        '<span id="fe_fotoinfo">'+fotoAviso()+'</span></div>'+
       '<div class="ffoto hidden" id="fe_fotoprev"></div>'+
       '<div id="feErr" class="fiserr"></div>'+
       '<div class="sform"><button class="sbtn" id="feGo" style="width:100%">Salvar avaliação</button></div>';
@@ -8084,6 +8217,7 @@ window.addEventListener('error',function(e){
       (linhas?('<div class="seclab">Avaliações</div>'+linhas):'')+
       form+notas+rodape+
       '<div class="sform"><button class="sbtn" id="faVoltar" style="width:100%;background:#fff;color:#44555e;border:1px solid #dfe4ea">Todas as lesões</button></div>';
+    try{fotoPinta(el('sheetBody'));}catch(e){}
 
     /* ---- ligacoes ---- */
     el('sx').onclick=fechaFerida;
@@ -8110,7 +8244,7 @@ window.addEventListener('error',function(e){
         }
         fotoPend=durl;el('feErr').textContent='';
         var pv=el('fe_fotoprev');pv.innerHTML='<img src="'+durl+'" alt="">';pv.classList.remove('hidden');
-        el('fe_fotoinfo').textContent='esta foto: '+fotoKb(tam)+' · guardadas: '+fotoKb(fotosBytes());
+        el('fe_fotoinfo').textContent='esta foto: '+fotoKb(tam)+' · '+fotoAviso();
       });
     };
 
@@ -8133,7 +8267,7 @@ window.addEventListener('error',function(e){
     };
     el('faDel').onclick=function(){
       if(!window.confirm('Apagar esta lesão e todas as avaliações dela?'))return;
-      (a.registros||[]).forEach(function(r){if(r.foto)delete fotos[r.foto];});
+      (a.registros||[]).forEach(function(r){if(r.foto){fotoApaga(fotos[r.foto]);delete fotos[r.foto];}});
       achados.itens=achados.itens.filter(function(x){return x.id!==a.id;});
       saveAchados();saveFotos();ptPersist();desenhaFeridas(avRoot);abreListaFeridas();
     };
@@ -8143,7 +8277,7 @@ window.addEventListener('error',function(e){
         var alvo=null;
         a.registros=(a.registros||[]).filter(function(r){
           if((r.ts||0)===ts){alvo=r;return false;} return true;});
-        if(alvo&&alvo.foto){delete fotos[alvo.foto];saveFotos();}
+        if(alvo&&alvo.foto){fotoApaga(fotos[alvo.foto]);delete fotos[alvo.foto];saveFotos();}
         saveAchados();ptPersist();desenhaFeridas(avRoot);renderFerida(id);
       };});
 
@@ -8169,6 +8303,8 @@ window.addEventListener('error',function(e){
       if(fotoPend){reg.foto='f'+reg.ts;fotos[reg.foto]=fotoPend;saveFotos();}
       a.registros=a.registros||[];a.registros.push(reg);
       saveAchados();ptPersist();desenhaFeridas(avRoot);renderFerida(id);
+      /* sobe agora se der; se nao der, fica guardada e sobe depois */
+      if(fotoPend)fotoSobePendentes(function(n){if(n)renderFerida(id);});
     };
   }
 
