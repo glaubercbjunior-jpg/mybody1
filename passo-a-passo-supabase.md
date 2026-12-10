@@ -108,12 +108,49 @@ o sigilo da chave.
 **`service_role`**. Essa ignora toda a RLS e dá acesso a tudo de todos.
 Ela só existe para servidor. Se ela vazar, o prontuário inteiro vaza.
 
+## Passo 5 — os dois segredos no GitHub (para o projeto não pausar)
+
+No repositório: **Settings → Secrets and variables → Actions → New
+repository secret**, dois segredos com estes nomes exatos:
+
+- `SUPABASE_URL` → o mesmo Project URL
+- `SUPABASE_ANON` → a mesma chave anon
+
+A tarefa `.github/workflows/supabase-acordado.yml` já está no repositório
+e passa a bater no banco uma vez por dia sozinha. Sem isso o projeto
+gratuito pausa depois de uma semana sem uso.
+
+---
+
+## O que já está pronto e testado
+
+A camada do app **já está escrita** (versão 43). Ela não usa biblioteca
+nenhuma: fala direto com as duas APIs REST do Supabase, GoTrue em
+`/auth/v1` e PostgREST em `/rest/v1`.
+
+Foi testada contra um PostgREST de verdade, com este mesmo
+`supabase-esquema.sql`, antes de existir projeto na nuvem. O que foi
+provado, de ponta a ponta pelo navegador:
+
+- entrar, sair, e a renovação automática do token quando ele vence;
+- o paciente criado num aparelho aparece noutro aparelho do mesmo médico;
+- o médico B **não enxerga** o paciente do médico A, e sem token o
+  servidor devolve 401 em todas as tabelas;
+- reenviar a mesma avaliação não duplica linha;
+- sessão vencida volta para a tela de entrar, em vez de abrir o app sem
+  conta e deixar de salvar em silêncio;
+- sem rede, com sessão válida, o app abre com o que está no aparelho.
+
+Então, quando você me mandar as duas linhas do passo 4, é preencher o
+bloco `SUPABASE` no topo do `index.html` e publicar.
+
 ---
 
 ## Depois disso, o que eu faço
 
-1. Ligo o app no Supabase mantendo o Firebase funcionando em paralelo,
-   para você poder voltar atrás se algo der errado.
+1. Preencho o bloco `SUPABASE` do `index.html` (feito o resto, é isso
+   só). O Firebase continua no código, em paralelo: basta esvaziar o
+   bloco para voltar atrás.
 2. Escrevo a migração: o que está hoje no Firebase e no aparelho sobe
    para as tabelas novas.
 3. Tiro o teto da foto — ela passa a ir para o Storage em tamanho

@@ -469,7 +469,7 @@
 </style>
 </head>
 <body>
-<span class="vtag" style="z-index:80">versão 42</span>
+<span class="vtag" style="z-index:80">versão 43</span>
 <noscript><div style="position:fixed;inset:0;background:#fff;z-index:999;padding:40px 24px;font-family:sans-serif;color:#1c2130">
 <h2 style="margin-bottom:10px">O MYBODY não conseguiu iniciar</h2>
 <p style="line-height:1.5;color:#6b7286">Este visualizador não executa aplicativos. Extraia o arquivo do ZIP e abra o <b>index.html</b> no Chrome ou Safari — ou acesse pelo link do app publicado.</p>
@@ -4691,6 +4691,19 @@ window.addEventListener('error',function(e){
     authDomain: 'mybody-49946.firebaseapp.com',
     projectId:  'mybody-49946'
   };
+  /* ---- SUPABASE (v43) ------------------------------------------------
+     Preencha os dois campos e o app passa a usar o Supabase no lugar do
+     Firebase. Vazios, continua tudo como estava — o Firebase segue em
+     paralelo de proposito, para dar como voltar atras.
+
+     A chave 'anon' e PUBLICA por desenho: ela vai dentro desta pagina e
+     qualquer um que abrir o site consegue le-la. Quem protege o prontuario
+     e a Row Level Security do arquivo supabase-esquema.sql, nao o sigilo
+     da chave. A chave 'service_role' NUNCA entra aqui: ela ignora a RLS. */
+  var SUPABASE={ url:'', anon:'' };
+  function sbLigado(){
+    return !!(SUPABASE.url && SUPABASE.anon && !/COLE|SEU_|xxxx/i.test(SUPABASE.url));
+  }
   var CONSENT_V='2026-10-09';
   /* Trava: so existe conta para o dono. Para criar a SUA conta pela primeira vez,
      abra o app com ?criar=1 no fim do endereco. Depois disso, desligue o cadastro
@@ -4705,6 +4718,8 @@ window.addEventListener('error',function(e){
   var SYNCK='mybody_sync_v1';
   function fbUp(){return typeof firebase!=='undefined'&&firebase&&firebase.initializeApp;}
   function fbStart(){
+    /* no Supabase nao ha biblioteca para carregar: basta a configuracao */
+    if(sbLigado())return true;
     if(AUTH.on)return true;
     if(!fbUp())return false;
     try{
@@ -4755,8 +4770,268 @@ window.addEventListener('error',function(e){
     };
   }catch(e){}
 
+  /* ================= SUPABASE: conta e sincronizacao (v43) ============
+     Sem biblioteca externa, so fetch(). O Supabase e duas APIs REST:
+     GoTrue em /auth/v1 para a conta e PostgREST em /rest/v1 para as
+     tabelas. Chamar direto evita baixar ~120 KB de biblioteca e um CDN
+     de terceiros em cima de um prontuario.
+
+     Escrito e testado contra um PostgREST de verdade, com o mesmo
+     supabase-esquema.sql deste repositorio, antes de existir projeto na
+     nuvem: o que muda la e so o endereco. */
+  var SBK='mybody_sb_v1';
+  var SB={tok:null,ref:null,exp:0,uid:null};
+  function sbLeSessao(){
+    try{var o=JSON.parse(localStorage.getItem(SBK)||'null');if(o&&o.ref){SB=o;return true;}}catch(e){}
+    return false;
+  }
+  function sbGravaSessao(){
+    try{localStorage.setItem(SBK,JSON.stringify(SB));}catch(e){}
+  }
+  function sbLimpaSessao(){
+    SB={tok:null,ref:null,exp:0,uid:null};
+    try{localStorage.removeItem(SBK);}catch(e){}
+  }
+  function sbGuarda(j){
+    if(!j||!j.access_token)return false;
+    SB.tok=j.access_token; SB.ref=j.refresh_token||SB.ref;
+    SB.exp=Date.now()+((j.expires_in||3600)*1000);
+    SB.uid=(j.user&&j.user.id)||SB.uid;
+    sbGravaSessao();
+    AUTH.user=SB.uid?{uid:SB.uid}:null;
+    return true;
+  }
+  function sbUrl(p){return SUPABASE.url.replace(/\/+$/,'')+p;}
+  function sbErro(r,j){
+    var m=(j&&(j.error_description||j.msg||j.message||j.error))||('HTTP '+r.status);
+    var e=new Error(m); e.status=r.status; e.code=(j&&(j.error_code||j.code))||''; return e;
+  }
+
+  /* troca o refresh_token por um access_token novo.
+     Sem isto o app pararia de sincronizar calado depois de uma hora. */
+  function sbRenova(){
+    if(!SB.ref)return Promise.reject(new Error('sem sessão'));
+    return fetch(sbUrl('/auth/v1/token?grant_type=refresh_token'),{
+      method:'POST',
+      headers:{'apikey':SUPABASE.anon,'Content-Type':'application/json'},
+      body:JSON.stringify({refresh_token:SB.ref})
+    }).then(function(r){return r.json().then(function(j){
+      if(!r.ok||!sbGuarda(j)){sbLimpaSessao();throw sbErro(r,j);}
+      return true;
+    });});
+  }
+  function sbTokenValido(){
+    if(!SB.tok)return Promise.reject(new Error('sem sessão'));
+    if(SB.exp-Date.now()>60000)return Promise.resolve(true);
+    return sbRenova();
+  }
+
+  /* uma chamada a tabela. 'Prefer: resolution=merge-duplicates' e o
+     upsert do PostgREST: reenviar o mesmo registro atualiza, nao duplica. */
+  function sbRest(caminho,opt){
+    opt=opt||{};
+    return sbTokenValido().then(function(){
+      var h={'apikey':SUPABASE.anon,'Authorization':'Bearer '+SB.tok};
+      if(opt.body!=null)h['Content-Type']='application/json';
+      if(opt.prefer)h['Prefer']=opt.prefer;
+      return fetch(sbUrl('/rest/v1'+caminho),{
+        method:opt.method||'GET',headers:h,
+        body:opt.body!=null?JSON.stringify(opt.body):undefined
+      });
+    }).then(function(r){
+      if(r.status===204)return null;
+      return r.text().then(function(t){
+        var j=null;try{j=t?JSON.parse(t):null;}catch(e){}
+        if(!r.ok)throw sbErro(r,j);
+        return j;
+      });
+    });
+  }
+
+  /* depois de entrar, o mesmo caminho do Firebase: puxa e abre o app.
+
+     A falha de rede e a falha de sessao NAO sao a mesma coisa, e tratar
+     as duas igual deixava o pior dos casos mudo: com o refresh_token
+     vencido o app abria normalmente, sem conta, e nada mais subia — o
+     medico trabalhava a consulta inteira achando que estava salvando.
+     Agora: sessao morta leva de volta ao login; rede fora deixa entrar
+     com o que esta no aparelho, que e o certo no consultorio. */
+  function sbEntrou(){
+    show('login');lgBusy(true);lgSay('Carregando seus dados…',true);
+    syncPull(function(ok){
+      lgBusy(false);
+      if(!SB.tok){
+        AUTH.user=null;
+        show('login');
+        lgSay('Sua sessão expirou. Entre de novo.');
+        return;
+      }
+      lgSay('');
+      if(!ok)syncBadge('off');
+      enterApp();
+    });
+  }
+  function sbEntrar(mail,pass){
+    return fetch(sbUrl('/auth/v1/token?grant_type=password'),{
+      method:'POST',headers:{'apikey':SUPABASE.anon,'Content-Type':'application/json'},
+      body:JSON.stringify({email:mail,password:pass})
+    }).then(function(r){return r.json().then(function(j){
+      if(!r.ok||!sbGuarda(j))throw sbErro(r,j);
+      return true;
+    });});
+  }
+  function sbCriar(mail,pass){
+    return fetch(sbUrl('/auth/v1/signup'),{
+      method:'POST',headers:{'apikey':SUPABASE.anon,'Content-Type':'application/json'},
+      body:JSON.stringify({email:mail,password:pass})
+    }).then(function(r){return r.json().then(function(j){
+      if(!r.ok)throw sbErro(r,j);
+      /* com confirmacao de e-mail ligada o Supabase nao devolve token:
+         a conta existe, mas so entra depois de confirmar. */
+      if(!j.access_token)return 'confirmar';
+      sbGuarda(j);return true;
+    });});
+  }
+  function sbSair(){
+    var fim=function(){sbLimpaSessao();AUTH.user=null;};
+    if(!SB.tok){fim();return Promise.resolve();}
+    return fetch(sbUrl('/auth/v1/logout'),{
+      method:'POST',headers:{'apikey':SUPABASE.anon,'Authorization':'Bearer '+SB.tok}
+    })['catch'](function(){}).then(fim);
+  }
+
+  /* ---- o que vai para cada tabela ----------------------------------
+     valor do 'dados' e jsonb. O app guarda tudo como texto no
+     localStorage, entao: se o texto for JSON valido, sobe como objeto (e
+     da para consultar por dentro em SQL); se nao for, sobe como texto
+     mesmo. Na volta, objeto vira texto de novo. Ida e volta identica. */
+  function sbValor(txt){
+    try{return JSON.parse(txt);}catch(e){return String(txt);}
+  }
+  function sbTexto(v){
+    return (typeof v==='string')?v:JSON.stringify(v);
+  }
+  function sbDataOuNulo(d){
+    return (typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d))?d:null;
+  }
+  /* cada avaliacao calculada vira uma LINHA em medidas. E o que permite
+     perguntar em SQL "toda creatinina deste paciente em ordem de data",
+     em vez de carregar tudo e varrer em JavaScript. O app continua lendo
+     do 'dados'; medidas e para consulta. */
+  function sbMedidas(uid,pid,bundle){
+    var out=[],sis=null;
+    try{sis=JSON.parse(bundle.mybody_systems_v1||'null');}catch(e){}
+    if(!sis)return out;
+    Object.keys(sis).forEach(function(k){
+      var f=(sis[k]&&sis[k].fis)||[];
+      f.forEach(function(h){
+        if(!h||!h.ts)return;
+        out.push({dono:uid,paciente_id:pid,sistema:k,
+          medido_em:new Date(h.ts).toISOString(),
+          entradas:h.v||{},saidas:h.out||{},
+          serie:(h.out&&h.out.serie!=null&&!isNaN(h.out.serie))?h.out.serie:null});
+      });
+    });
+    return out;
+  }
+
+  function sbPush(cb){
+    if(!SB.uid||syncBusy||AUTH.pulling){if(cb)cb(false);return;}
+    syncBusy=true;
+    var uid=SB.uid, agora=Date.now(), pid=curPt, pacote=pid?workCapture():null;
+    if(pacote)pacote.updatedAt=agora;
+    var linhas=ptsList().map(function(p){
+      return {dono:uid,id:p.id,nome:p.nome||null,sexo:p.sexo||null,
+              nascimento:sbDataOuNulo(p.nascimento),
+              skin:(p.skin==null?null:p.skin),
+              atualizado_ms:(p.id===pid?agora:(p.atualizado||null))};
+    });
+    var passo=linhas.length
+      ? sbRest('/pacientes?on_conflict=dono,id',{method:'POST',body:linhas,
+          prefer:'resolution=merge-duplicates,return=minimal'})
+      : Promise.resolve();
+    if(pid&&pacote){
+      passo=passo.then(function(){
+        var ds=[];
+        SYNC_KEYS.forEach(function(k){
+          if(pacote[k]==null)return;
+          ds.push({dono:uid,paciente_id:pid,chave:k,valor:sbValor(pacote[k])});
+        });
+        if(!ds.length)return;
+        return sbRest('/dados?on_conflict=dono,paciente_id,chave',{method:'POST',body:ds,
+          prefer:'resolution=merge-duplicates,return=minimal'});
+      }).then(function(){
+        var md=sbMedidas(uid,pid,pacote);
+        if(!md.length)return;
+        return sbRest('/medidas?on_conflict=dono,paciente_id,sistema,medido_em',
+          {method:'POST',body:md,prefer:'resolution=merge-duplicates,return=minimal'});
+      });
+    }
+    passo.then(function(){
+      syncBusy=false;
+      var m=syncMeta();m.pushed=agora;m.uid=uid;syncMetaSet(m);
+      syncBadge('ok');if(cb)cb(true);
+    })['catch'](function(e){
+      syncBusy=false;syncBadge('off');
+      try{ULT_ERRO=(e&&(e.code||e.message))||'';}catch(x){}
+      if(cb)cb(false);
+    });
+  }
+
+  function sbDrop(pid,cb){
+    if(!SB.uid){if(cb)cb(false);return;}
+    /* o resto cai junto pelo 'on delete cascade' do esquema */
+    sbRest('/pacientes?id=eq.'+encodeURIComponent(pid),{method:'DELETE',prefer:'return=minimal'})
+      .then(function(){if(cb)cb(true);})['catch'](function(){if(cb)cb(false);});
+  }
+
+  function sbPull(cb){
+    if(!SB.uid){cb(false);return;}
+    AUTH.pulling=true;
+    var achou=false, carimbo={};
+    sbRest('/pacientes?select=id,nome,sexo,nascimento,skin,atualizado_ms').then(function(nuvem){
+      nuvem=nuvem||[];
+      achou=nuvem.length>0;
+      var locais=ptsList(), ids={}, lista=[];
+      nuvem.forEach(function(p){
+        ids[p.id]=1; carimbo[p.id]=p.atualizado_ms||0;
+        lista.push({id:p.id,nome:p.nome||'',sexo:p.sexo||'',
+                    nascimento:p.nascimento||'',skin:p.skin,
+                    atualizado:p.atualizado_ms||0});
+      });
+      /* paciente que so existe neste aparelho nao se perde */
+      locais.forEach(function(p){if(!ids[p.id])lista.push(p);});
+      if(lista.length)ptsSave(lista);
+      return sbRest('/dados?select=paciente_id,chave,valor');
+    }).then(function(rows){
+      var por={};
+      (rows||[]).forEach(function(r){
+        (por[r.paciente_id]=por[r.paciente_id]||{})[r.chave]=sbTexto(r.valor);
+      });
+      Object.keys(por).forEach(function(pid){
+        var b=por[pid];
+        b.updatedAt=carimbo[pid]||0;
+        /* mesma trava do Firebase: a nuvem nao manda sempre. Se este
+           aparelho esta na frente, o que esta aqui fica. */
+        var local=ptGet(pid);
+        var tl=(local&&local.updatedAt)||0, tn=b.updatedAt||0;
+        if(tl&&tl>tn+2000)return;
+        ptSet(pid,b);
+      });
+      var m=syncMeta();m.uid=SB.uid;syncMetaSet(m);
+      AUTH.pulling=false;
+      if(!achou)sbPush();
+      cb(true);
+    })['catch'](function(e){
+      AUTH.pulling=false;
+      try{ULT_ERRO=(e&&(e.code||e.message))||'';}catch(x){}
+      cb(false);
+    });
+  }
+
   function docRef(){return AUTH.db.collection('users').doc(AUTH.user.uid);}
   function syncPush(cb){
+    if(sbLigado())return sbPush(cb);
     if(!AUTH.user||!AUTH.db||syncBusy||AUTH.pulling){if(cb)cb(false);return;}
     syncBusy=true;
     var now=Date.now(), pid=curPt, pacote=pid?workCapture():null;
@@ -4772,11 +5047,13 @@ window.addEventListener('error',function(e){
     })['catch'](function(){syncBusy=false;syncBadge('off');if(cb)cb(false);});
   }
   function syncDropPatient(pid,cb){
+    if(sbLigado())return sbDrop(pid,cb);
     if(!AUTH.user||!AUTH.db){if(cb)cb(false);return;}
     docRef().collection('pacientes').doc(pid)['delete']()
       .then(function(){if(cb)cb(true);})['catch'](function(){if(cb)cb(false);});
   }
   function syncPull(cb){
+    if(sbLigado())return sbPull(cb);
     if(!AUTH.user||!AUTH.db){cb(false);return;}
     AUTH.pulling=true;
     var ref=docRef(), achou=false;
@@ -5035,6 +5312,16 @@ window.addEventListener('error',function(e){
       lgFalhas=senha?(lgFalhas+1):0;
       if(!digitavel&&(!senha||lgFalhas>=2)){try{diagShow(true);}catch(x){}}
     };
+    if(sbLigado()){
+      var ok=function(r){
+        lgBusy(false);
+        if(r==='confirmar'){lgSay('Conta criada. Confirme o e-mail e entre.');return;}
+        sbEntrou();
+      };
+      if(lgMode==='up')sbCriar(mail,pass).then(ok)['catch'](done);
+      else sbEntrar(mail,pass).then(ok)['catch'](done);
+      return;
+    }
     if(lgMode==='up'){
       AUTH.auth.createUserWithEmailAndPassword(mail,pass).then(function(){
         try{AUTH.auth.currentUser.sendEmailVerification()['catch'](function(){});}catch(e){}
@@ -5061,6 +5348,7 @@ window.addEventListener('error',function(e){
       }catch(e){SYNC_KEYS.forEach(function(k){try{localStorage.removeItem(k);}catch(e){}});}
       location.reload();
     };
+    if(sbLigado()){sbSair().then(go)['catch'](go);return;}
     if(AUTH.auth)AUTH.auth.signOut().then(go)['catch'](go);else go();
   }
 
@@ -5328,6 +5616,13 @@ window.addEventListener('error',function(e){
       return;
     }
     lgBind();lgMode_('in');
+    if(sbLigado()){
+      /* o Supabase nao tem ouvinte de estado como o Firebase: a sessao
+         esta guardada neste aparelho e vale ate o refresh_token expirar. */
+      if(sbLeSessao()&&SB.uid){AUTH.user={uid:SB.uid};sbEntrou();}
+      else{show('login');lgBusy(false);}
+      return;
+    }
     var first=true;
     AUTH.auth.onAuthStateChanged(function(u){
       AUTH.user=u||null;
@@ -6903,7 +7198,7 @@ window.addEventListener('error',function(e){
     addBody(hbody,P);linearizeMats(hbody);hZoom=9.6*(P.scale||1);
     loadInto(hbody,P,true,function(ok,info){
       var vt=document.querySelector('.vtag');
-      if(ok){clearGroup(hbody);hbody.add(info.root);homeRoot=info.root;hMixer=info.mixer;hZoom=9.6;if(vt)vt.textContent='versão 42 · corpo anatômico ✓';}
+      if(ok){clearGroup(hbody);hbody.add(info.root);homeRoot=info.root;hMixer=info.mixer;hZoom=9.6;if(vt)vt.textContent='versão 43 · corpo anatômico ✓';}
       else if(vt)vt.textContent='versão 41 · avatar reserva (modelo não carregou)';
     });
   }

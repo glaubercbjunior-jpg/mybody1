@@ -34,6 +34,11 @@ create table if not exists public.pacientes (
   skin        smallint,
   criado_em   timestamptz not null default now(),
   atualizado  timestamptz not null default now(),
+  -- carimbo do APARELHO (ms), nao do servidor. E por ele que o app decide
+  -- se a nuvem esta na frente do celular ou atras. O 'atualizado' acima e
+  -- do servidor e o gatilho reescreve a cada gravacao, entao nao serve
+  -- para essa comparacao.
+  atualizado_ms bigint,
   primary key (dono, id)
 );
 
@@ -118,6 +123,12 @@ create table if not exists public.medidas (
 create index if not exists medidas_busca
   on public.medidas (dono, paciente_id, sistema, medido_em desc);
 
+-- chave natural: o app reenvia a mesma avaliacao a cada sincronia, e sem
+-- isto cada envio criaria uma linha nova. Com o indice unico o envio vira
+-- upsert e a mesma medicao continua sendo uma linha so.
+create unique index if not exists medidas_unica
+  on public.medidas (dono, paciente_id, sistema, medido_em);
+
 -- índice GIN: permite filtrar por dentro do JSON sem varrer a tabela,
 -- p. ex. entradas->>'creat'
 create index if not exists medidas_entradas
@@ -190,6 +201,11 @@ create table if not exists public.achado_registros (
 
 create index if not exists achado_registros_busca
   on public.achado_registros (dono, paciente_id, achado_id, registrado_em desc);
+
+-- mesma razao do indice unico das medidas: o reenvio nao pode duplicar
+-- o curativo de uma mesma data.
+create unique index if not exists achado_registros_unico
+  on public.achado_registros (dono, paciente_id, achado_id, registrado_em);
 
 alter table public.achado_registros enable row level security;
 
