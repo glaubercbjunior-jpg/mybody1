@@ -469,7 +469,7 @@
 </style>
 </head>
 <body>
-<span class="vtag" style="z-index:80">versão 44</span>
+<span class="vtag" style="z-index:80">versão 45</span>
 <noscript><div style="position:fixed;inset:0;background:#fff;z-index:999;padding:40px 24px;font-family:sans-serif;color:#1c2130">
 <h2 style="margin-bottom:10px">O MYBODY não conseguiu iniciar</h2>
 <p style="line-height:1.5;color:#6b7286">Este visualizador não executa aplicativos. Extraia o arquivo do ZIP e abra o <b>index.html</b> no Chrome ou Safari — ou acesse pelo link do app publicado.</p>
@@ -4800,8 +4800,9 @@ window.addEventListener('error',function(e){
     SB.tok=j.access_token; SB.ref=j.refresh_token||SB.ref;
     SB.exp=Date.now()+((j.expires_in||3600)*1000);
     SB.uid=(j.user&&j.user.id)||SB.uid;
+    SB.email=(j.user&&j.user.email)||SB.email;
     sbGravaSessao();
-    AUTH.user=SB.uid?{uid:SB.uid}:null;
+    AUTH.user=SB.uid?{uid:SB.uid,email:SB.email||''}:null;
     return true;
   }
   function sbUrl(p){return SUPABASE.url.replace(/\/+$/,'')+p;}
@@ -4938,38 +4939,76 @@ window.addEventListener('error',function(e){
     return out;
   }
 
+  /* a lista de pacientes, que e pequena e vale sempre */
+  function sbEnviaLista(uid,pidAgora,agora){
+    var linhas=ptsList().map(function(p){
+      return {dono:uid,id:p.id,nome:p.nome||null,sexo:p.sexo||null,
+              nascimento:sbDataOuNulo(p.nascimento),
+              skin:(p.skin==null?null:p.skin),
+              atualizado_ms:(p.id===pidAgora?agora:(p.atualizado||null))};
+    });
+    if(!linhas.length)return Promise.resolve();
+    return sbRest('/pacientes?on_conflict=dono,id',{method:'POST',body:linhas,
+      prefer:'resolution=merge-duplicates,return=minimal'});
+  }
+  /* a ficha de UM paciente: as chaves e as medidas. Separado do sbPush
+     porque o envio em massa precisa exatamente disto, paciente a
+     paciente, e duplicar essa logica seria pedir para as duas versoes
+     divergirem. */
+  function sbEnviaFicha(uid,pid,pacote){
+    var ds=[];
+    SYNC_KEYS.forEach(function(k){
+      if(pacote[k]==null)return;
+      ds.push({dono:uid,paciente_id:pid,chave:k,valor:sbValor(pacote[k])});
+    });
+    var p=ds.length
+      ? sbRest('/dados?on_conflict=dono,paciente_id,chave',{method:'POST',body:ds,
+          prefer:'resolution=merge-duplicates,return=minimal'})
+      : Promise.resolve();
+    return p.then(function(){
+      var md=sbMedidas(uid,pid,pacote);
+      if(!md.length)return;
+      return sbRest('/medidas?on_conflict=dono,paciente_id,sistema,medido_em',
+        {method:'POST',body:md,prefer:'resolution=merge-duplicates,return=minimal'});
+    });
+  }
+
+  /* ENVIAR TUDO. O envio normal manda a ficha do paciente ABERTO — e so.
+     Numa mudanca de aparelho ou na estreia da conta isso e uma armadilha:
+     basta esquecer de abrir um paciente para a ficha dele nunca subir, e
+     nada na tela diz isso. Aqui vai paciente por paciente, em ordem, e no
+     fim diz quantos foram e quantos falharam. */
+  function sbEnviaTudo(prog,cb){
+    if(!SB.uid){cb&&cb({erro:'sem conta'});return;}
+    try{ptPersist();}catch(e){}            /* a ficha aberta tem que estar gravada antes */
+    var uid=SB.uid, agora=Date.now(), lista=ptsList().slice();
+    var i=0, ok=0, falhou=[];
+    var seguinte=function(){
+      if(i>=lista.length){
+        var m=syncMeta();m.pushed=Date.now();m.uid=uid;syncMetaSet(m);
+        syncBadge(falhou.length?'off':'ok');
+        cb&&cb({total:lista.length,ok:ok,falhou:falhou});
+        return;
+      }
+      var p=lista[i++];
+      prog&&prog(i,lista.length,p.nome||p.id);
+      var pacote=ptGet(p.id)||{};
+      sbEnviaFicha(uid,p.id,pacote)
+        .then(function(){ok++;seguinte();})
+        ['catch'](function(e){falhou.push((p.nome||p.id)+' — '+((e&&e.message)||'falhou'));seguinte();});
+    };
+    sbEnviaLista(uid,curPt,agora).then(seguinte)['catch'](function(e){
+      cb&&cb({erro:(e&&e.message)||'não consegui enviar a lista de pacientes'});
+    });
+  }
+
   function sbPush(cb){
     if(!SB.uid||syncBusy||AUTH.pulling){if(cb)cb(false);return;}
     syncBusy=true;
     var uid=SB.uid, agora=Date.now(), pid=curPt, pacote=pid?workCapture():null;
     if(pacote)pacote.updatedAt=agora;
-    var linhas=ptsList().map(function(p){
-      return {dono:uid,id:p.id,nome:p.nome||null,sexo:p.sexo||null,
-              nascimento:sbDataOuNulo(p.nascimento),
-              skin:(p.skin==null?null:p.skin),
-              atualizado_ms:(p.id===pid?agora:(p.atualizado||null))};
-    });
-    var passo=linhas.length
-      ? sbRest('/pacientes?on_conflict=dono,id',{method:'POST',body:linhas,
-          prefer:'resolution=merge-duplicates,return=minimal'})
-      : Promise.resolve();
-    if(pid&&pacote){
-      passo=passo.then(function(){
-        var ds=[];
-        SYNC_KEYS.forEach(function(k){
-          if(pacote[k]==null)return;
-          ds.push({dono:uid,paciente_id:pid,chave:k,valor:sbValor(pacote[k])});
-        });
-        if(!ds.length)return;
-        return sbRest('/dados?on_conflict=dono,paciente_id,chave',{method:'POST',body:ds,
-          prefer:'resolution=merge-duplicates,return=minimal'});
-      }).then(function(){
-        var md=sbMedidas(uid,pid,pacote);
-        if(!md.length)return;
-        return sbRest('/medidas?on_conflict=dono,paciente_id,sistema,medido_em',
-          {method:'POST',body:md,prefer:'resolution=merge-duplicates,return=minimal'});
-      });
-    }
+    var passo=sbEnviaLista(uid,pid,agora);
+    if(pid&&pacote)passo=passo.then(function(){return sbEnviaFicha(uid,pid,pacote);});
     passo.then(function(){
       syncBusy=false;
       var m=syncMeta();m.pushed=agora;m.uid=uid;syncMetaSet(m);
@@ -5772,7 +5811,7 @@ window.addEventListener('error',function(e){
     if(sbLigado()){
       /* o Supabase nao tem ouvinte de estado como o Firebase: a sessao
          esta guardada neste aparelho e vale ate o refresh_token expirar. */
-      if(sbLeSessao()&&SB.uid){AUTH.user={uid:SB.uid};sbEntrou();}
+      if(sbLeSessao()&&SB.uid){AUTH.user={uid:SB.uid,email:SB.email||''};sbEntrou();}
       else{show('login');lgBusy(false);}
       return;
     }
@@ -6085,6 +6124,9 @@ window.addEventListener('error',function(e){
         '<div class="acct"><div class="ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.4"/><path d="M5.5 20a6.5 6.5 0 0 1 13 0"/></svg></div>'+
           '<div class="who"><div class="e">'+esc((AUTH.user&&AUTH.user.email)||'—')+'</div>'+
           '<div class="st" id="acctState">Sincronizado</div></div></div>'+
+        (sbLigado()?('<button class="ghost" id="btTudo" style="margin-top:12px">Enviar todos os pacientes para a conta</button>'+
+          '<p class="imcnote" style="margin:8px 0 0">O envio automático manda a ficha do paciente que está aberto. '+
+          'Use isto ao estrear a conta ou trocar de aparelho, para não deixar nenhuma ficha para trás.</p>'):'')+
         '<button class="ghost" id="btLogout" style="margin-top:12px">Sair da conta</button>'+
         '<button class="ghost danger" id="btWipe" style="margin-top:10px">Apagar minha conta e TODOS os pacientes</button>'+
         '<p class="imcnote" style="margin:10px 0 0">Apagar a conta é definitivo: somem todas as fichas de todos os pacientes, e não tem como recuperar.</p></div>'+
@@ -6101,6 +6143,23 @@ window.addEventListener('error',function(e){
       try{syncDropPatient(id);}catch(e){}
       try{syncPush();}catch(e){}
       show('pts');
+    };
+    if(el('btTudo'))el('btTudo').onclick=function(){
+      var b=el('btTudo'), antes=b.textContent;
+      b.disabled=true;
+      sbEnviaTudo(function(i,n,nome){
+        b.textContent='Enviando '+i+' de '+n+' — '+nome;
+      },function(r){
+        b.disabled=false;
+        if(r.erro){b.textContent=antes;alert('Não consegui enviar: '+r.erro);return;}
+        if(r.falhou&&r.falhou.length){
+          b.textContent=antes;
+          alert('Enviei '+r.ok+' de '+r.total+'.\n\nFicaram de fora:\n'+r.falhou.join('\n'));
+          return;
+        }
+        b.textContent=r.total===1?'1 paciente enviado':(r.total+' pacientes enviados');
+        setTimeout(function(){if(el('btTudo'))el('btTudo').textContent=antes;},4000);
+      });
     };
     el('btLogout').onclick=function(){
       if(!confirm('Sair da conta neste aparelho?\n\nSeus dados continuam guardados na conta e voltam quando você entrar de novo.'))return;
@@ -7351,7 +7410,7 @@ window.addEventListener('error',function(e){
     addBody(hbody,P);linearizeMats(hbody);hZoom=9.6*(P.scale||1);
     loadInto(hbody,P,true,function(ok,info){
       var vt=document.querySelector('.vtag');
-      if(ok){clearGroup(hbody);hbody.add(info.root);homeRoot=info.root;hMixer=info.mixer;hZoom=9.6;if(vt)vt.textContent='versão 44 · corpo anatômico ✓';}
+      if(ok){clearGroup(hbody);hbody.add(info.root);homeRoot=info.root;hMixer=info.mixer;hZoom=9.6;if(vt)vt.textContent='versão 45 · corpo anatômico ✓';}
       else if(vt)vt.textContent='versão 41 · avatar reserva (modelo não carregou)';
     });
   }
